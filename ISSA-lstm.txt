@@ -1,0 +1,601 @@
+>> % 1.房价主函数
+clear
+close all
+%% 数据读取
+tic
+geshu = 1500; % 训练集的个数
+% 读取数据
+shuru = xlsread('first_input.xlsx');
+shuchu = xlsread('first_output.xlsx');
+% nn = randperm(size(shuru,1)); % 随机排序
+nn = 1:size(shuru,1); % 正常排序
+input_train = shuru(nn(1:geshu),:);
+input_train = input_train';
+output_train = shuchu(nn(1:geshu),:);
+output_train = output_train';
+input_test = shuru(nn((geshu+1):end),:);
+input_test = input_test';
+output_test = shuchu(nn((geshu+1):end),:); 
+output_test = output_test';
+% 样本输入输出数据归一化
+[aa,bb] = mapminmax([input_train input_test]);
+[cc,dd] = mapminmax([output_train output_test]);
+global inputn outputn shuru_num shuchu_num
+[inputn,inputps] = mapminmax('apply',input_train,bb);
+[outputn,outputps] = mapminmax('apply',output_train,dd);
+shuru_num = size(input_train,1); % 输入维度
+shuchu_num = 1;  % 输出维度
+%%
+% 1. 寻找最佳参数
+pop_size = 5;                   % 种群数量
+max_iter = 10;                 % 最大迭代次数
+ub = [200 0.05 100];      % 上限  % 中间层神经元个数
+lb = [10 0.001 30];       % 下限  % 学习率
+dim = 3;                   % 维度
+
+% 调用改进的麻雀搜索算法
+[bestX, fMin, Convergence_curve] = Improved_SSA21(pop_size, max_iter, lb, ub, dim, @fitness);
+
+zhongjian1_num = round(bestX(1));  
+xue = bestX(2);
+epochs = round(bestX(3));  
+%% 模型建立与训练
+layers = [ ...
+    sequenceInputLayer(shuru_num)    % 输入层
+    lstmLayer(round(zhongjian1_num))        % LSTM层
+    fullyConnectedLayer(shuchu_num)  % 全连接层
+    regressionLayer];
+ 
+options = trainingOptions('adam', ...   % 梯度下降
+    'MaxEpochs', epochs, ...                % 最大迭代次数
+    'GradientThreshold', 1, ...         % 梯度阈值 
+    'InitialLearnRate', xue, ...
+    'Verbose', 0, ...
+    'Plots', 'training-progress');            % 学习率
+%% 训练LSTM
+net = trainNetwork(inputn, outputn, layers, options);
+%% 预测
+net = resetState(net); % 网络的更新状态可能对分类产生了负面影响。重置网络状态并再次预测序列。
+[~,Ytrain] = predictAndUpdateState(net, inputn);
+test_simu = mapminmax('reverse', Ytrain, dd); % 反归一化
+rmse = sqrt(mean((test_simu - output_train).^2));   % 训练集
+% 测试集样本输入输出数据归一化
+inputn_test = mapminmax('apply', input_test, bb);
+[net, an] = predictAndUpdateState(net, inputn_test);
+test_simu1 = mapminmax('reverse', an, dd); % 反归一化
+error1 = test_simu1 - output_test; % 测试集预测-真实
+% 计算均方根误差 (RMSE)。
+rmse1 = sqrt(mean((test_simu1 - output_test).^2));  % 测试集
+%% 画图
+
+% 将预测值与测试数据进行比较。
+figure
+plot(output_train)
+hold on
+plot(test_simu, '.-', 'LineWidth', 1)
+hold off
+legend(["True Value" "Predicted Value"])
+xlabel("Sample")
+title("Training Sets")
+
+
+figure
+plot(output_test)
+hold on
+plot(test_simu1, '.-', 'LineWidth', 1)
+hold off
+legend(["True Value" "Predicted Value"])
+xlabel("Sample")
+title("Test Sets")
+
+
+ % 真实数据，行数代表特征数，列数代表样本数output_test = output_test;
+T_sim_optimized = test_simu1;  % 仿真数据
+
+num = size(output_test,2); % 统计样本总数
+error = T_sim_optimized - output_test;  % 计算误差
+mae = sum(abs(error))/num; % 计算平均绝对误差
+me = sum((error))/num; % 计算平均绝对误差
+mse = sum(error.*error)/num;  % 计算均方误差
+rmse = sqrt(mse);     % 计算均方误差根
+% R2=r*r;
+tn_sim = T_sim_optimized';
+tn_test = output_test';
+N = size(tn_test,1);
+R2 = 1 - sum((tn_test - tn_sim).^2)/sum((tn_test - sum(tn_test)/N).^2);
+disp(' ')
+disp('----------------------------------------------------------')
+disp(['平均绝对误差mae为：            ', num2str(mae)])
+disp(['平均误差me为：            ', num2str(me)])
+disp(['均方误差根rmse为：             ', num2str(rmse)])
+disp(['决定系数R²为：             ', num2str(R2)])
+disp(['中间层节点数：            ', num2str(zhongjian1_num)])
+disp(['学习率：             ', num2str(xue)])
+disp(['训练迭代数：             ', num2str(epochs)])
+toc
+disp(['运行时间: ', num2str(toc)]);
+
+% 改进的麻雀搜索算法
+function [bestX,fMin , Convergence_curve ] = Improved_SSA21(pop, M,c,d,dim,fobj  )
+
+    P_percent = 0.2;    % The population size of producers accounts for "P_percent" percent of the total population size
+    pNum = round( pop *  P_percent );    % The population size of the producers
+
+    lb= c.*ones( 1,dim );    % Lower limit/bounds/     a vector
+    ub= d.*ones( 1,dim );    % Upper limit/bounds/     a vector
+
+    % 1. 种群初始化改进
+    % 随机生成初始种群
+    x = zeros(pop, dim);
+    fit = zeros(pop, 1);
+    for i = 1 : pop
+        x(i, :) = lb + (ub - lb) .* rand(1, dim);
+        fit(i) = fobj(x(i, :));
+    end
+
+    % 生成反向种群
+    x_reverse = zeros(pop, dim);
+    fit_reverse = zeros(pop, 1);
+    for i = 1 : pop
+        rand_num = rand(1, dim);
+        x_reverse(i, :) = 1.* (lb + ub) - x(i, :);
+        x_reverse(i, :) = Bounds(x_reverse(i, :), lb, ub); % 边界处理
+        fit_reverse(i) = fobj(x_reverse(i, :));
+    end
+
+    % 合并种群
+    all_x = [x; x_reverse];
+    all_fit = [fit; fit_reverse];
+
+    % 排序并选取前 pop 个最优解作为新的初始种群
+    [~, sortIndex_all] = sort(all_fit);
+    x = all_x(sortIndex_all(1:pop), :);
+    fit = all_fit(sortIndex_all(1:pop));
+
+    pFit = fit;
+    pX = x;                            % The individual's best position corresponding to the pFit
+    [ fMin, bestI ] = min( fit );      % fMin denotes the global optimum fitness value
+    bestX = x( bestI, : );             % bestX denotes the global optimum position corresponding to fMin
+
+    % Start updating the solutions.
+    Convergence_curve = zeros(M, 1); % 初始化收敛曲线
+    for t = 1 : M
+        [ ~, sortIndex ] = sort( pFit );% Sort.
+        [fmax,B]=max( pFit );
+        worse= x(B,:);
+
+        r2=rand(1);
+        L = ones(1, dim); % 定义L向量
+        for i = 1 : pNum
+            Q = randn(1); % 生成服从标准正态分布的随机数
+            if(r2 < 0.8)
+                % 论文改进公式：R2 < ST
+                x( sortIndex( i ), : ) = pX( sortIndex( i ), : ) * (1 + Q);
+            else
+                % 论文改进公式：R2 >= ST
+                x( sortIndex( i ), : ) = pX( sortIndex( i ), : ) + Q * L;
+            end
+            x( sortIndex( i ), : ) = Bounds( x( sortIndex( i ), : ), lb, ub );
+            fit( sortIndex( i ) ) = fobj( x( sortIndex( i ), : ) );
+        end
+
+        [ fMMin, bestII ] = min( fit );
+        bestXX = x( bestII, : );
+
+        for i = ( pNum + 1 ) : pop                     % Equation (4)
+            A=floor(rand(1,dim)*2)*2-1;
+            if( i>(pop/2))
+                x( sortIndex(i ), : )=randn(1)*exp((worse-pX( sortIndex( i ), : ))/(i)^2);
+            else
+                x( sortIndex( i ), : )=bestXX+(abs(( pX( sortIndex( i ), : )-bestXX)))*(A'*(A*A')^(-1))*ones(1,dim);
+            end
+            x( sortIndex( i ), : ) = Bounds( x( sortIndex( i ), : ), lb, ub );
+            fit( sortIndex( i ) ) = fobj( x( sortIndex( i ), : ) );
+        end
+
+        c=randperm(numel(sortIndex));
+        b=sortIndex(c(1:round(pop*0.2)));
+        % 2. 步长因子调整改进
+        fitness_best = min(pFit);
+        fitness_worst = max(pFit);
+        beta = fitness_best - (fitness_best - fitness_worst) * ((M - t) / M)^1.5;
+        K = (pFit(sortIndex(b)) - fitness_worst) .* exp(-20 * tan((t / M)^2)) .* (2 * rand(1) - 1);
+
+        for j =  1  : length(b)      % Equation (5)
+            if( pFit( sortIndex( b(j) ) ) > fMin )
+                % 3. 侦查预警麻雀位置更新改进
+                levy_step = Levy(dim);
+                x( sortIndex( b(j) ), : ) = levy_step .* bestX + beta * abs(x( sortIndex( b(j) ), : ) - levy_step .* bestX);
+            else
+                x( sortIndex( b(j) ), : ) = bestX + K(j) * ((x( sortIndex( b(j) ), : ) - worse) / (abs(pFit( sortIndex( b(j) ) ) - fmax) + exp(1)));
+            end
+            x( sortIndex(b(j) ), : ) = Bounds( x( sortIndex(b(j) ), : ), lb, ub );
+            fit( sortIndex( b(j) ) ) = fobj( x( sortIndex( b(j) ), : ) );
+        end
+
+        for i = 1 : pop
+            if ( fit( i ) < pFit( i ) )
+                pFit( i ) = fit( i );
+                pX( i, : ) = x( i, : );
+            end
+
+            if( pFit( i ) < fMin )
+                fMin= pFit( i );
+                bestX = pX( i, : );
+            end
+        end
+
+        Convergence_curve(t)=fMin;
+    end
+
+    % Application of simple limits/bounds
+    function s = Bounds( s, Lb, Ub)
+        % Apply the lower bound vector
+        temp = s;
+        I = temp < Lb;
+        temp(I) = Lb(I);
+
+        % Apply the upper bound vector
+        J = temp > Ub;
+        temp(J) = Ub(J);
+        % Update this new move
+        s = temp;
+    end
+
+    % Levy 飞行函数
+    function result = Levy(dim)
+        if t<0.3*M
+            theta=1.9;
+        elseif t<0.7*M
+            theta=1.5;
+        else
+            theta=1.1;
+        end
+        sigma = (gamma(1 + theta) * sin(pi * theta / 2) / (gamma((1 + theta) / 2) *  theta * 2^(( theta - 1) / 2)))^(1 / theta);
+        u = randn(1, dim) * sigma;
+        v = randn(1, dim);
+        step = u./ (abs(v).^(1 / theta));
+        result = step;
+    end
+end
+
+% 适应度函数
+function fitness_value = fitness(params)
+    global inputn outputn dd
+    zhongjian1_num = round(params(1));
+    xue = params(2);
+    epochs = round(params(3));
+    
+    shuru_num = size(inputn, 1);
+    shuchu_num = 1;
+    
+    layers = [ ...
+        sequenceInputLayer(shuru_num)    % 输入层
+        lstmLayer(round(zhongjian1_num))        % LSTM层
+        fullyConnectedLayer(shuchu_num)  % 全连接层
+        regressionLayer];
+ 
+    options = trainingOptions('adam', ...   % 梯度下降
+        'MaxEpochs', epochs, ...                % 最大迭代次数
+        'GradientThreshold', 1, ...         % 梯度阈值 
+        'InitialLearnRate', xue, ...
+        'Verbose', 0, ...
+        'Plots', 'training-progress');            % 学习率
+    
+    net = trainNetwork(inputn, outputn, layers, options);
+    
+    [~,Ytrain] = predictAndUpdateState(net, inputn);
+    test_simu = mapminmax('reverse', Ytrain, dd);
+    rmse = sqrt(mean((test_simu - outputn).^2));
+    
+    fitness_value = rmse; % 适应度值为均方根误差
+end
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+>> % 1.电力负荷主函数
+clear
+close all
+%% 数据读取
+tic
+geshu = 500; % 训练集的个数
+% 读取数据
+shuru = xlsread('second_input.xlsx');
+shuchu = xlsread('second_output.xlsx');
+% nn = randperm(size(shuru,1)); % 随机排序
+nn = 1:size(shuru,1); % 正常排序
+input_train = shuru(nn(1:geshu),:);
+input_train = input_train';
+output_train = shuchu(nn(1:geshu),:);
+output_train = output_train';
+input_test = shuru(nn((geshu+1):end),:);
+input_test = input_test';
+output_test = shuchu(nn((geshu+1):end),:); 
+output_test = output_test';
+% 样本输入输出数据归一化
+[aa,bb] = mapminmax([input_train input_test]);
+[cc,dd] = mapminmax([output_train output_test]);
+global inputn outputn shuru_num shuchu_num
+[inputn,inputps] = mapminmax('apply',input_train,bb);
+[outputn,outputps] = mapminmax('apply',output_train,dd);
+shuru_num = size(input_train,1); % 输入维度
+shuchu_num = 1;  % 输出维度
+%%
+% 1. 寻找最佳参数
+pop_size = 5;                   % 种群数量
+max_iter = 10;                 % 最大迭代次数
+ub = [200 0.05 100];      % 上限  % 中间层神经元个数
+lb = [10 0.001 30];       % 下限  % 学习率
+dim = 3;                   % 维度
+
+% 调用改进的麻雀搜索算法
+[bestX, fMin, Convergence_curve] = Improved_SSA21(pop_size, max_iter, lb, ub, dim, @fitness);
+
+zhongjian1_num = round(bestX(1));  
+xue = bestX(2);
+epochs = round(bestX(3));  
+%% 模型建立与训练
+layers = [ ...
+    sequenceInputLayer(shuru_num)    % 输入层
+    lstmLayer(round(zhongjian1_num))        % LSTM层
+    fullyConnectedLayer(shuchu_num)  % 全连接层
+    regressionLayer];
+ 
+options = trainingOptions('adam', ...   % 梯度下降
+    'MaxEpochs', epochs, ...                % 最大迭代次数
+    'GradientThreshold', 1, ...         % 梯度阈值 
+    'InitialLearnRate', xue, ...
+    'Verbose', 0, ...
+    'Plots', 'training-progress');            % 学习率
+%% 训练LSTM
+net = trainNetwork(inputn, outputn, layers, options);
+%% 预测
+net = resetState(net); % 网络的更新状态可能对分类产生了负面影响。重置网络状态并再次预测序列。
+[~,Ytrain] = predictAndUpdateState(net, inputn);
+test_simu = mapminmax('reverse', Ytrain, dd); % 反归一化
+rmse = sqrt(mean((test_simu - output_train).^2));   % 训练集
+% 测试集样本输入输出数据归一化
+inputn_test = mapminmax('apply', input_test, bb);
+[net, an] = predictAndUpdateState(net, inputn_test);
+test_simu1 = mapminmax('reverse', an, dd); % 反归一化
+error1 = test_simu1 - output_test; % 测试集预测-真实
+% 计算均方根误差 (RMSE)。
+rmse1 = sqrt(mean((test_simu1 - output_test).^2));  % 测试集
+%% 画图
+
+% 将预测值与测试数据进行比较。
+figure
+plot(output_train)
+hold on
+plot(test_simu, '.-', 'LineWidth', 1)
+hold off
+legend(["True Value" "Predicted Value"])
+xlabel("Sample")
+title("Training Sets")
+
+
+figure
+plot(output_test)
+hold on
+plot(test_simu1, '.-', 'LineWidth', 1)
+hold off
+legend(["True Value" "Predicted Value"])
+xlabel("Sample")
+title("Test Sets")
+
+
+ % 真实数据，行数代表特征数，列数代表样本数output_test = output_test;
+T_sim_optimized = test_simu1;  % 仿真数据
+
+num = size(output_test,2); % 统计样本总数
+error = T_sim_optimized - output_test;  % 计算误差
+mae = sum(abs(error))/num; % 计算平均绝对误差
+me = sum((error))/num; % 计算平均绝对误差
+mse = sum(error.*error)/num;  % 计算均方误差
+rmse = sqrt(mse);     % 计算均方误差根
+% R2=r*r;
+tn_sim = T_sim_optimized';
+tn_test = output_test';
+N = size(tn_test,1);
+R2 = 1 - sum((tn_test - tn_sim).^2)/sum((tn_test - sum(tn_test)/N).^2);
+disp(' ')
+disp('----------------------------------------------------------')
+disp(['平均绝对误差mae为：            ', num2str(mae)])
+disp(['平均误差me为：            ', num2str(me)])
+disp(['均方误差根rmse为：             ', num2str(rmse)])
+disp(['决定系数R²为：             ', num2str(R2)])
+disp(['中间层节点数：            ', num2str(zhongjian1_num)])
+disp(['学习率：             ', num2str(xue)])
+disp(['训练迭代数：             ', num2str(epochs)])
+toc
+disp(['运行时间: ', num2str(toc)]);
+
+% 改进的麻雀搜索算法
+function [bestX,fMin , Convergence_curve ] = Improved_SSA21(pop, M,c,d,dim,fobj  )
+
+    P_percent = 0.2;    % The population size of producers accounts for "P_percent" percent of the total population size
+    pNum = round( pop *  P_percent );    % The population size of the producers
+
+    lb= c.*ones( 1,dim );    % Lower limit/bounds/     a vector
+    ub= d.*ones( 1,dim );    % Upper limit/bounds/     a vector
+
+    % 1. 种群初始化改进
+    % 随机生成初始种群
+    x = zeros(pop, dim);
+    fit = zeros(pop, 1);
+    for i = 1 : pop
+        x(i, :) = lb + (ub - lb) .* rand(1, dim);
+        fit(i) = fobj(x(i, :));
+    end
+
+    % 生成反向种群
+    x_reverse = zeros(pop, dim);
+    fit_reverse = zeros(pop, 1);
+    for i = 1 : pop
+        rand_num = rand(1, dim);
+        x_reverse(i, :) = 1.* (lb + ub) - x(i, :);
+        x_reverse(i, :) = Bounds(x_reverse(i, :), lb, ub); % 边界处理
+        fit_reverse(i) = fobj(x_reverse(i, :));
+    end
+
+    % 合并种群
+    all_x = [x; x_reverse];
+    all_fit = [fit; fit_reverse];
+
+    % 排序并选取前 pop 个最优解作为新的初始种群
+    [~, sortIndex_all] = sort(all_fit);
+    x = all_x(sortIndex_all(1:pop), :);
+    fit = all_fit(sortIndex_all(1:pop));
+
+    pFit = fit;
+    pX = x;                            % The individual's best position corresponding to the pFit
+    [ fMin, bestI ] = min( fit );      % fMin denotes the global optimum fitness value
+    bestX = x( bestI, : );             % bestX denotes the global optimum position corresponding to fMin
+
+    % Start updating the solutions.
+    Convergence_curve = zeros(M, 1); % 初始化收敛曲线
+    for t = 1 : M
+        [ ~, sortIndex ] = sort( pFit );% Sort.
+        [fmax,B]=max( pFit );
+        worse= x(B,:);
+
+        r2=rand(1);
+        L = ones(1, dim); % 定义L向量
+        for i = 1 : pNum
+            Q = randn(1); % 生成服从标准正态分布的随机数
+            if(r2 < 0.8)
+                % 论文改进公式：R2 < ST
+                x( sortIndex( i ), : ) = pX( sortIndex( i ), : ) * (1 + Q);
+            else
+                % 论文改进公式：R2 >= ST
+                x( sortIndex( i ), : ) = pX( sortIndex( i ), : ) + Q * L;
+            end
+            x( sortIndex( i ), : ) = Bounds( x( sortIndex( i ), : ), lb, ub );
+            fit( sortIndex( i ) ) = fobj( x( sortIndex( i ), : ) );
+        end
+
+        [ fMMin, bestII ] = min( fit );
+        bestXX = x( bestII, : );
+
+        for i = ( pNum + 1 ) : pop                     % Equation (4)
+            A=floor(rand(1,dim)*2)*2-1;
+            if( i>(pop/2))
+                x( sortIndex(i ), : )=randn(1)*exp((worse-pX( sortIndex( i ), : ))/(i)^2);
+            else
+                x( sortIndex( i ), : )=bestXX+(abs(( pX( sortIndex( i ), : )-bestXX)))*(A'*(A*A')^(-1))*ones(1,dim);
+            end
+            x( sortIndex( i ), : ) = Bounds( x( sortIndex( i ), : ), lb, ub );
+            fit( sortIndex( i ) ) = fobj( x( sortIndex( i ), : ) );
+        end
+
+        c=randperm(numel(sortIndex));
+        b=sortIndex(c(1:round(pop*0.2)));
+        % 2. 步长因子调整改进
+        fitness_best = min(pFit);
+        fitness_worst = max(pFit);
+        beta = fitness_best - (fitness_best - fitness_worst) * ((M - t) / M)^1.5;
+        K = (pFit(sortIndex(b)) - fitness_worst) .* exp(-20 * tan((t / M)^2)) .* (2 * rand(1) - 1);
+
+        for j =  1  : length(b)      % Equation (5)
+            if( pFit( sortIndex( b(j) ) ) > fMin )
+                % 3. 侦查预警麻雀位置更新改进
+                levy_step = Levy(dim);
+                x( sortIndex( b(j) ), : ) = levy_step .* bestX + beta * abs(x( sortIndex( b(j) ), : ) - levy_step .* bestX);
+            else
+                x( sortIndex( b(j) ), : ) = bestX + K(j) * ((x( sortIndex( b(j) ), : ) - worse) / (abs(pFit( sortIndex( b(j) ) ) - fmax) + exp(1)));
+            end
+            x( sortIndex(b(j) ), : ) = Bounds( x( sortIndex(b(j) ), : ), lb, ub );
+            fit( sortIndex( b(j) ) ) = fobj( x( sortIndex( b(j) ), : ) );
+        end
+
+        for i = 1 : pop
+            if ( fit( i ) < pFit( i ) )
+                pFit( i ) = fit( i );
+                pX( i, : ) = x( i, : );
+            end
+
+            if( pFit( i ) < fMin )
+                fMin= pFit( i );
+                bestX = pX( i, : );
+            end
+        end
+
+        Convergence_curve(t)=fMin;
+    end
+
+    % Application of simple limits/bounds
+    function s = Bounds( s, Lb, Ub)
+        % Apply the lower bound vector
+        temp = s;
+        I = temp < Lb;
+        temp(I) = Lb(I);
+
+        % Apply the upper bound vector
+        J = temp > Ub;
+        temp(J) = Ub(J);
+        % Update this new move
+        s = temp;
+    end
+
+    % Levy 飞行函数
+    function result = Levy(dim)
+        if t<0.3*M
+            theta=1.9;
+        elseif t<0.7*M
+            theta=1.5;
+        else
+            theta=1.1;
+        end
+        sigma = (gamma(1 + theta) * sin(pi * theta / 2) / (gamma((1 + theta) / 2) *  theta * 2^(( theta - 1) / 2)))^(1 / theta);
+        u = randn(1, dim) * sigma;
+        v = randn(1, dim);
+        step = u./ (abs(v).^(1 / theta));
+        result = step;
+    end
+end
+
+% 适应度函数
+function fitness_value = fitness(params)
+    global inputn outputn dd
+    zhongjian1_num = round(params(1));
+    xue = params(2);
+    epochs = round(params(3));
+    
+    shuru_num = size(inputn, 1);
+    shuchu_num = 1;
+    
+    layers = [ ...
+        sequenceInputLayer(shuru_num)    % 输入层
+        lstmLayer(round(zhongjian1_num))        % LSTM层
+        fullyConnectedLayer(shuchu_num)  % 全连接层
+        regressionLayer];
+                                                       
+    options = trainingOptions('adam', ...   % 梯度下降
+        'MaxEpochs', epochs, ...                % 最大迭代次数
+        'GradientThreshold', 1, ...         % 梯度阈值        
+        'InitialLearnRate', xue, ...
+        'Verbose', 0, ...
+        'Plots', 'training-progress');            % 学习率
+    
+    net = trainNetwork(inputn, outputn, layers, options);
+    
+    [~,Ytrain] = predictAndUpdateState(net, inputn);
+    test_simu = mapminmax('reverse', Ytrain, dd);
+    rmse = sqrt(mean((test_simu - outputn).^2));
+    
+    fitness_value = rmse; % 适应度值为均方根误差
+end
